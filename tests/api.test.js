@@ -1,7 +1,12 @@
 const request=require('supertest');
-const {app,seed,db}=require('../src/app');
+const {app, seed, db}=require('../src/app');
 let token;
-beforeAll(async()=>{await seed();const r=await request(app).post('/auth/login').send({email:'admin@ecommerce.local',password:'123456'});token=r.body.token;});
+beforeAll(async()=>{
+    await seed();
+    const r=await request(app).post('/auth/login').send(
+        {email:'admin@ecommerce.local',password:'123456'});
+        token=r.body.token;
+    });
 describe('fluxos principais',()=>{
  test('registra e autentica usuário; protege /auth/me por JWT',async()=>{const created=await request(app).post('/auth/register').send({name:'Teste',email:'teste@example.local',password:'123456'});expect(created.status).toBe(201);const login=await request(app).post('/auth/login').send({email:'teste@example.local',password:'123456'});expect(login.status).toBe(200);expect(login.body.token).toBeTruthy();expect((await request(app).get('/auth/me').set('Authorization',`Bearer ${login.body.token}`)).body.user.email).toBe('teste@example.local');expect((await request(app).get('/auth/me')).status).toBe(401);});
  test('cria produto protegido e consulta produto',async()=>{const r=await request(app).post('/products').set('Authorization',`Bearer ${token}`).send({name:'Produto de teste',categoryId:1,price:15,stock:8});expect(r.status).toBe(201);expect((await request(app).get(`/products/${r.body.id}`)).body.name).toBe('Produto de teste');});
