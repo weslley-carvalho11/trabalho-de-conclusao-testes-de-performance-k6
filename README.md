@@ -124,6 +124,61 @@ k6 run -e BASE_URL=http://localhost:3001 performance/tests/modelo-fechado/fluxo-
 | Modelo aberto | [Produtos](performance/tests/modelo-aberto/fluxo-listar-e-filtrar-produtos.js) e [pedidos](performance/tests/modelo-aberto/fluxo-criar-pedidos-com-os-itens-do-carrinho.js) usam `ramping-arrival-rate`, com `timeUnit: '1s'`, 20 VUs pré-alocados e até 100 VUs. A taxa determina quantas iterações o k6 tenta iniciar por segundo. Pedidos faz quatro requisições por iteração, por isso 10 iterações/s podem gerar aproximadamente 40 requisições/s. |
 | Modularização | Os scripts em [`performance/tests/`](performance/tests/) orquestram as jornadas. [`helpers/requests/`](performance/helpers/requests/) concentra a construção e o envio das requisições por operação. [`utils/`](performance/utils/) contém a geração de dados, e [`fixtures/`](performance/fixtures/) contém a massa externa. |
 
+No fluxo de produtos, a iteração passa o objeto `data` inteiro para o helper, que espera receber a string do token. A consulta funciona porque `GET /products` é um endpoint público. [Script de produtos](performance/tests/modelo-aberto/fluxo-listar-e-filtrar-produtos.js) · [Helper de produtos](performance/helpers/requests/getProducts.js)
+
+## Bônus — análise de `POST /orders` e `GET /orders`
+
+O SLO de cada endpoint é de **até 400 ms de duração média** e **até 1% de erros da aplicação**. Na execução local de 10/12/2026, com k6 v2.4.0 e a API recém-iniciada, os dois endpoints atenderam ao SLO de duração média e ultrapassaram o limite de erros.
+
+| Endpoint | Duração média | Respostas observadas | Taxa de erros HTTP 5xx, excluindo 4xx da base |
+|---|---:|---|---:|
+| `POST /orders` | 61,49 ms | 26 × `201`, 2 × `400`, 216 × `503` | 216 de 242 (**89,26%**) |
+| `GET /orders?status=PENDING` | 61,57 ms | 214 × `200`, 30 × `503` | 30 de 244 (**12,30%**) |
+
+A média usa todas as amostras de duração do endpoint. Para a taxa de erros da aplicação, foram contadas as respostas HTTP 5xx e removidas da base as respostas HTTP 4xx, como `400` por carrinho vazio e `409` por estoque insuficiente. O teste de pedidos compartilha o carrinho da mesma conta entre as iterações e prossegue mesmo quando a inclusão do item falha. Nessa execução, houve 27 falhas de inclusão. Mesmo descontando até 27 respostas `503` do POST, ainda restam pelo menos 189 em até 242 chamadas consideradas (78,10%), acima do SLO.
+
+- **`POST /orders`** usa o perfil `abrupt-errors`. Quando a API recebe mais de 10 requisições por segundo na janela móvel global, a chance configurada de HTTP `503` nessa operação sobe de 0% para 90%.
+- **`GET /orders`** usa o perfil `gradual-errors`. A chance de HTTP `503` é de 0% até 30 requisições por segundo, 15% acima de 30 até 60, 30% acima de 60 até 100 e 80% acima de 100.
+
+Os perfis consultam o tráfego de toda a API na última janela de um segundo. Cada resposta `503` é emitida pelo servidor como falha temporária. As probabilidades variam por faixa de carga, por isso o resultado medido pode variar entre execuções. [Rotas de pedidos](src/app.js) · [Perfis de desempenho](src/utils/performance.js) · [Monitor de requisições](src/services/requestRateMonitor.js)
+
+### Reproduzir a medição por endpoint
+
+Com a API recém-iniciada, rode o cenário de pedidos com a saída JSON do k6. A análise abaixo usa os pontos de `http_req_duration` e agrupa as respostas por método HTTP.
+
+```powershell
+$amostras = Join-Path $env:TEMP 'k6-pedidos.json'
+k6 run --out "json=$amostras" performance/tests/modelo-aberto/fluxo-criar-pedidos-com-os-itens-do-carrinho.js
+
+Get-Content $amostras | ForEach-Object { $_ | ConvertFrom-Json } |
+  Where-Object {
+    $_.type -eq 'Point' -and $_.metric -eq 'http_req_duration' -and
+      $_.data.tags.url -match '/orders(?:\?|$)'
+  } | ForEach-Object {
+    [pscustomobject]@{
+      Metodo = $_.data.tags.method
+      Status = [int]$_.data.tags.status
+      DuracaoMs = $_.data.value
+    }
+  } | Group-Object Metodo | ForEach-Object {
+    $respostas = $_.Group
+    $erros = @($respostas | Where-Object { $_.Status -ge 500 -and $_.Status -lt 600 }).Count
+    $base = @($respostas | Where-Object {
+      $_.Status -ge 200 -and ($_.Status -lt 400 -or ($_.Status -ge 500 -and $_.Status -lt 600))
+    }).Count
+    [pscustomobject]@{
+      Endpoint = "$($_.Name) /orders"
+      MediaMs = [math]::Round(($respostas | Measure-Object DuracaoMs -Average).Average, 2)
+      RespostasPorStatus = ($respostas | Group-Object Status | ForEach-Object { "$($_.Name)=$($_.Count)" }) -join ', '
+      Erros5xx = $erros
+      BaseSem4xx = $base
+      Taxa5xxPct = if ($base -gt 0) { [math]::Round(100 * $erros / $base, 2) }
+    }
+  } | Format-Table
+```
+
+O [relatório HTML de pedidos](performance/dashboard/relatorio-fluxo-criar-pedidos-com-os-itens-do-carrinho.html) guarda uma execução anterior. As métricas `*_sucesso` do k6 indicam a proporção de respostas com o status esperado, enquanto a saída JSON permite identificar separadamente os códigos HTTP usados na análise do bônus.
+
 ## Usuário de demonstração e autenticação
 
 Credenciais: `admin@ecommerce.local` / `123456`.
