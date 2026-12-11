@@ -1,6 +1,6 @@
 import http from 'k6/http';
 import { check } from 'k6';
-import { statusDaAplicacao } from '../../helpers/requests/getStatus.js'
+import { statusDaAplicacao } from '../../helpers/requests/getStatus.js';
 import listarEFiltrarProdutos from '../../helpers/requests/getProducts.js';
 import realizarLogin from '../../helpers/requests/postLogin.js';
 
